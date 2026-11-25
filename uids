@@ -1,0 +1,19 @@
+RC522 ready. Hold a card/tag near the reader...
+Card detected!
+UID: 63 D0 14 06
+UID (decimal): 1674580998
+Card detected!
+UID: D7 FA 00 03
+UID (decimal): 3623485443
+Traceback (most recent call last):
+  File "<stdin>", line 147, in <module>
+KeyboardInterrupt: 
+
+>>> 
+RC522 ready. Hold a card/tag near the reader...
+Card detected!
+UID: 96 58 02 07
+UID (decimal): 2522350087
+Traceback (most recent call last):
+  File "<stdin>", line 147, in <module>
+KeyboardInterrupt: 
