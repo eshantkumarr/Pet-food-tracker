@@ -1,11 +1,10 @@
 
-from machine import Pin, I2C, SoftI2C
+from machine import Pin, SoftI2C
 from ssd1306 import SSD1306_I2C
 import time
 
 i2c = SoftI2C(sda=Pin(8), scl=Pin(9), freq=50000)
 oled = SSD1306_I2C(128, 64, i2c, addr=0x3C)
-
 lyrics = [
     "Tera Hone Laga Hoon...",
     "Atif Aslam",

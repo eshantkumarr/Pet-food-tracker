@@ -1,11 +1,10 @@
-
 from machine import Pin
 import time
 
 
 class HX711:
 
-    def __init__(self, dout=3, pd_sck=2, gain=128):
+    def __init__(self, dout=10, pd_sck=11, gain=128):
 
         self.DOUT = Pin(dout, Pin.IN)
         self.PD_SCK = Pin(pd_sck, Pin.OUT)

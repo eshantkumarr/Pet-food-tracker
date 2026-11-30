@@ -116,11 +116,12 @@ class MFRC522:
 
 # ================= Pin setup (your wiring) =================
 # ================= Pin setup =================
+# ================= Pin setup =================
 spi = SoftSPI(baudrate=1_000_000, polarity=0, phase=0,
-              sck=Pin(2), mosi=Pin(3), miso=Pin(4))
-cs = Pin(5, Pin.OUT)
+              sck=Pin(10), mosi=Pin(11), miso=Pin(12))
+cs = Pin(13, Pin.OUT)
 
-reader = MFRC522(spi, cs, rst=Pin(6))
+reader = MFRC522(spi, cs, rst=Pin(14))
 reader._wreg(0x26, 0x40)   # gain that worked for your module
 
 print("RC522 ready. Hold a card/tag near the reader...")
