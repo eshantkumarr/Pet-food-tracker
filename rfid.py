@@ -118,32 +118,30 @@ class MFRC522:
 # ================= Pin setup =================
 # ================= Pin setup =================
 spi = SoftSPI(baudrate=1_000_000, polarity=0, phase=0,
-              sck=Pin(10), mosi=Pin(11), miso=Pin(12))
-cs = Pin(13, Pin.OUT)
+              sck=Pin(2), mosi=Pin(3), miso=Pin(4))
+reader = MFRC522(spi, Pin(5, Pin.OUT), rst=Pin(6))
 
-reader = MFRC522(spi, cs, rst=Pin(14))
-reader._wreg(0x26, 0x40)   # gain that worked for your module
+print("Hold ONE tag flat on the reader")
 
-print("RC522 ready. Hold a card/tag near the reader...")
-
-last_uid = None
-misses = 0
-
-while True:
-    stat, _ = reader.request(reader.REQALL)   # wake cards even if already read
-    if stat == reader.OK:
-        stat, raw_uid = reader.anticoll()
+for gain in (0x10, 0x20, 0x30, 0x40, 0x50):
+    reader._wreg(0x26, gain)
+    good = 0
+    coll = 0
+    nothing = 0
+    for _ in range(30):
+        stat, bits = reader.request(reader.REQALL)
         if stat == reader.OK:
-            misses = 0
-            uid = raw_uid[:4]
-            if uid != last_uid:
-                last_uid = uid
-                print("Card detected!")
-                print("UID:", " ".join("{:02X}".format(b) for b in uid))
-                print("UID (decimal):", int("".join("{:02X}".format(b) for b in uid), 16))
-    else:
-        misses += 1
-        if misses >= 5:        # card really gone, allow re-reading
-            last_uid = None
-    sleep_ms(100)
+            stat2, uid = reader.anticoll()
+            if stat2 == reader.OK:
+                good = good + 1
+            elif reader._rreg(0x06) & 0x08:
+                coll = coll + 1
+            else:
+                nothing = nothing + 1
+        elif reader._rreg(0x06) & 0x08:
+            coll = coll + 1
+        else:
+            nothing = nothing + 1
+        sleep_ms(50)
+    print(hex(gain), "good", good, "collision", coll, "nothing", nothing)
     

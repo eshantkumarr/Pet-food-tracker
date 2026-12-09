@@ -115,33 +115,41 @@ class MFRC522:
 
 
 # ================= SETTINGS (you can change these) =================
-SCALE = 466.49                         # <-- put the number from calibrate.py here
+SCALE = 466.49                      # raw units per gram 
 EAT_PERCENT = 50                    # cat is "fed" when bowl drops to this % of start weight
 FED_WAIT_SECONDS = 8 * 60 * 60      # 8 hours (use 60 while testing)
 GIVE_UP_SECONDS = 30 * 60           # stop tracking if not eaten after 30 minutes
 MIN_START_GRAMS = 10                # less than this = bowl treated as empty
 COLLISIONS_NEEDED = 4               # collisions in a row before "two cats" is reported
+TWO_CAT_WINDOW = 3                  # both tags seen within this many seconds = two cats
+RFID_GAIN = 0x20                    # receiver gain that worked for the new RC522
+LEARN_TAGS = True                   # True = scan the two tags at start-up (no typing IDs)
 
 # ================= THE CATS (one dictionary each) =================
-cat1 = {"name": "Cat 1", "tag": "D7FA0003", "been_fed": False, "fed_time": 0}
-cat2 = {"name": "Cat 2", "tag": "63D01406", "been_fed": False, "fed_time": 0}
+# if LEARN_TAGS is False, type the real tag IDs here
+cat1 = {"name": "Cat 1", "tag": "036D1F2D", "been_fed": False, "fed_time": 0, "last_seen": None}
+cat2 = {"name": "Cat 2", "tag": "D7FA0003", "been_fed": False, "fed_time": 0, "last_seen": None}
 
 cats = [cat1, cat2]
 
 # ================= HARDWARE SETUP =================
-# OLED: SDA = GP8, SCK = GP9
-i2c = SoftI2C(sda=Pin(8), scl=Pin(9), freq=50000)
-oled = SSD1306_I2C(128, 64, i2c, addr=0x3C)
+# OLED: SDA = GP8, SCK = GP9 (if it fails, the program prints to the terminal instead)
+oled = None
+try:
+    i2c = SoftI2C(sda=Pin(8), scl=Pin(9), freq=50000)
+    oled = SSD1306_I2C(128, 64, i2c, addr=0x3C)
+except Exception as e:
+    print("OLED not working:", e)
 
 # HX711: DT = GP20, SCK = GP21
 dt = Pin(20, Pin.IN)
 sck = Pin(21, Pin.OUT, value=0)
 
-# RC522: SCK = GP10, MOSI = GP11, MISO = GP12, SDA(CS) = GP13, RST = GP14
+# RC522: SCK = GP2, MOSI = GP3, MISO = GP4, SDA(CS) = GP5, RST = GP6
 spi = SoftSPI(baudrate=1_000_000, polarity=0, phase=0,
-              sck=Pin(10), mosi=Pin(11), miso=Pin(12))
-reader = MFRC522(spi, Pin(13, Pin.OUT), rst=Pin(14))
-reader._wreg(0x26, 0x40)
+              sck=Pin(2), mosi=Pin(3), miso=Pin(4))
+reader = MFRC522(spi, Pin(5, Pin.OUT), rst=Pin(6))
+reader._wreg(0x26, RFID_GAIN)
 
 
 # ================= VARIABLES THE PROGRAM REMEMBERS =================
@@ -156,6 +164,9 @@ collision_count = 0      # how many collisions in a row
 # ================= HELPER FUNCTIONS =================
 def show(l1, l2="", l3="", l4=""):
     # writes up to 4 lines on the OLED (16 letters fit on one line)
+    if oled is None:
+        print(l1, "|", l2, "|", l3, "|", l4)    # no OLED: print to the terminal
+        return
     oled.fill(0)
     oled.text(l1, 0, 0)
     oled.text(l2, 0, 16)
@@ -209,24 +220,38 @@ def show_message(l3, l4, seconds):
 
 
 def read_tag():
-    # returns the tag's ID as text like "D7FA0003",
-    # "COLLISION" if the reader reports a collision, or None if no tag
-    stat, _ = reader.request(reader.REQALL)
-    if stat != reader.OK:
-        if reader._rreg(0x06) & 0x08:       # collision bit in the error register
-            return "COLLISION"
-        return None
+    # tries up to 3 times; returns a clean ID if any try works
+    collided = False
+    for attempt in range(3):
+        stat, _ = reader.request(reader.REQALL)
+        if stat != reader.OK:
+            if reader._rreg(0x06) & 0x08:       # collision bit in the error register
+                collided = True
+            continue
 
-    stat, raw_uid = reader.anticoll()
-    if stat == reader.OK:
-        uid = ""
-        for b in raw_uid[:4]:
-            uid = uid + "{:02X}".format(b)
-        return uid
+        stat, raw_uid = reader.anticoll()
+        if stat == reader.OK:
+            uid = ""
+            for b in raw_uid[:4]:
+                uid = uid + "{:02X}".format(b)
+            return uid
+        if reader._rreg(0x06) & 0x08:
+            collided = True
 
-    if reader._rreg(0x06) & 0x08:
+    if collided:
         return "COLLISION"
     return None
+
+
+def learn_tag(cat_name, not_this_uid):
+    # waits until a tag is held on the reader and returns its real ID
+    while True:
+        show("Hold the tag of", cat_name, "on the reader")
+        uid = read_tag()
+        if uid is not None and uid != "COLLISION":
+            if uid != not_this_uid:
+                return uid
+        sleep_ms(100)
 
 
 def find_cat(uid):
@@ -249,6 +274,39 @@ def update_fed(cat):
             cat["been_fed"] = False
 
 
+def note_seen(cat):
+    # remember when this cat's tag was last read
+    cat["last_seen"] = time.time()
+
+
+def clear_seen():
+    for c in cats:
+        c["last_seen"] = None
+
+
+def two_cats_here():
+    # True if BOTH cats' tags were read within the last few seconds
+    now = time.time()
+    count = 0
+    for c in cats:
+        if c["last_seen"] is not None:
+            if now - c["last_seen"] <= TWO_CAT_WINDOW:
+                count = count + 1
+    return count >= 2
+
+
+# ================= START UP: LEARN THE TAGS =================
+if LEARN_TAGS:
+    cat1["tag"] = learn_tag(cat1["name"], "")
+    print(cat1["name"], "tag is", cat1["tag"])
+    show(cat1["name"] + " saved", cat1["tag"], "Remove the tag")
+    time.sleep(3)
+
+    cat2["tag"] = learn_tag(cat2["name"], cat1["tag"])
+    print(cat2["name"], "tag is", cat2["tag"])
+    show(cat2["name"] + " saved", cat2["tag"], "Remove the tag")
+    time.sleep(3)
+
 # ================= START UP: ZERO THE SCALE =================
 show("Put the EMPTY", "bowl on the", "scale. Zeroing", "in 3 seconds")
 time.sleep(3)
@@ -264,37 +322,43 @@ while True:
             show(weight_text(grams), "", "Scan cat tag", "to start")
 
             uid = read_tag()
+            cat = None
 
-            # count collisions in a row (one noisy reading doesn't count)
+            if uid is not None:
+                print("read_tag gave:", uid)
+
             if uid == "COLLISION":
                 collision_count = collision_count + 1
             else:
                 collision_count = 0
+                if uid is not None:
+                    cat = find_cat(uid)
+                    if cat is not None:
+                        note_seen(cat)        # remember we saw this cat
 
-            if collision_count >= COLLISIONS_NEEDED:
+            # two cats = collisions in a row, OR both tags seen within a few seconds
+            if collision_count >= COLLISIONS_NEEDED or two_cats_here():
                 collision_count = 0
-                print("Two tags detected at the same time")
+                clear_seen()
+                print("Two cats detected")
                 show_message("2 cats detected", "at the same time", 3)
 
-            elif uid is not None and uid != "COLLISION":
-                cat = find_cat(uid)
+            elif cat is not None:
+                print("Tag scanned:", cat["name"])
+                update_fed(cat)               # has 8 hours passed since last feed?
 
-                if cat is not None:
-                    print("Tag scanned:", cat["name"])
-                    update_fed(cat)               # has 8 hours passed since last feed?
-
-                    if cat["been_fed"] == True:
-                        show_message(cat["name"] + " has been", "fed before!", 3)
-                    elif grams < MIN_START_GRAMS:
-                        show_message("Bowl is empty!", "Fill, scan again", 3)
-                    else:
-                        start_weight = get_grams(5)
-                        current_cat = cat
-                        track_start = time.time()
-                        collision_count = 0
-                        state = "tracking"
-                        print("Start weight:", start_weight)
-                        show_message(cat["name"], "Eating started", 2)
+                if cat["been_fed"] == True:
+                    show_message(cat["name"] + " has been", "fed before!", 3)
+                elif grams < MIN_START_GRAMS:
+                    show_message("Bowl is empty!", "Fill, scan again", 3)
+                else:
+                    start_weight = get_grams(5)
+                    current_cat = cat
+                    track_start = time.time()
+                    collision_count = 0
+                    state = "tracking"
+                    print("Start weight:", start_weight)
+                    show_message(cat["name"], "Eating started", 2)
 
         # ---------- STATE 2: tracking food while the cat eats ----------
         elif state == "tracking":
@@ -323,6 +387,7 @@ while True:
 
             if second_cat:
                 collision_count = 0
+                clear_seen()
                 print("Two cats are here, tracking stopped")
                 show_message("Two cats are", "here! Stopped", 4)
                 state = "waiting"

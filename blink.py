@@ -1,99 +1,77 @@
-from machine import Pin, SoftI2C
-from ssd1306 import SSD1306_I2C
-import time
+from machine import Pin, SoftSPI
+from time import sleep_ms
 
-# ================= SETTINGS =================
-KNOWN_WEIGHT_G = 206     # the weight you will place on the scale (in grams)
+# ---- change these if your wires moved (GP numbers, not physical pin numbers) ----
+SCK_PIN = 2
+MOSI_PIN = 3
+MISO_PIN = 4
+CS_PIN = 5
+RST_PIN = 6
 
-# ================= HARDWARE =================
-# OLED: SDA = GP8, SCK = GP9
-i2c = SoftI2C(sda=Pin(8), scl=Pin(9), freq=50000)
-oled = SSD1306_I2C(128, 64, i2c, addr=0x3C)
-
-# HX711: DT = GP20, SCK = GP21
-dt = Pin(20, Pin.IN)
-sck = Pin(21, Pin.OUT, value=0)
-
-
-def show(l1, l2="", l3="", l4=""):
-    oled.fill(0)
-    oled.text(l1, 0, 0)
-    oled.text(l2, 0, 16)
-    oled.text(l3, 0, 32)
-    oled.text(l4, 0, 48)
-    oled.show()
+spi = SoftSPI(baudrate=100_000, polarity=0, phase=0,
+              sck=Pin(SCK_PIN), mosi=Pin(MOSI_PIN), miso=Pin(MISO_PIN))
+cs = Pin(CS_PIN, Pin.OUT, value=1)
+rst = Pin(RST_PIN, Pin.OUT)
 
 
-def read_raw():
-    t = time.ticks_ms()
-    while dt.value() == 1:
-        if time.ticks_diff(time.ticks_ms(), t) > 1000:
-            raise OSError("HX711 not responding")
-        time.sleep_ms(1)
-    val = 0
-    for _ in range(24):
-        sck(1)
-        sck(0)
-        val = (val << 1) | dt.value()
-    sck(1)
-    sck(0)
-    if val & 0x800000:
-        val -= 0x1000000
-    return val
+def rreg(reg):
+    cs(0)
+    spi.write(bytearray([((reg << 1) & 0x7E) | 0x80]))
+    v = spi.read(1)
+    cs(1)
+    return v[0]
 
 
-def read_avg(n):
-    total = 0
-    for _ in range(n):
-        total = total + read_raw()
-    return total / n
+def wreg(reg, val):
+    cs(0)
+    spi.write(bytearray([(reg << 1) & 0x7E, val & 0xFF]))
+    cs(1)
 
 
-def countdown(line1, line2, seconds):
-    # shows a message with a countdown on the OLED and in the terminal
-    for i in range(seconds, 0, -1):
-        print(line1, line2, i)
-        show(line1, line2, "in " + str(i) + " sec")
-        time.sleep(1)
+print("=== RC522 wiring test ===")
 
+# Step 1: reset the chip with the RST wire, then read its version
+rst.value(0)
+sleep_ms(50)
+rst.value(1)
+sleep_ms(100)
 
-# ================= STEP 1: EMPTY BOWL =================
-countdown("Bowl on scale", "but EMPTY", 5)
-show("Reading empty...", "Dont touch it")
-zero = read_avg(30)
-print("Empty reading:", zero)
-
-# ================= STEP 2: KNOWN WEIGHT =================
-countdown("Put " + str(KNOWN_WEIGHT_G) + " g on", "the scale", 10)
-show("Reading weight...", "Keep it still")
-time.sleep(2)
-loaded = read_avg(30)
-print("Loaded reading:", loaded)
-
-# ================= STEP 3: WORK OUT SCALE =================
-difference = abs(loaded - zero)
-
-if difference < 1000:
-    print("PROBLEM: almost no change between empty and loaded.")
-    print("The load cell is not giving a signal. Check the red/black/white/green wires.")
-    show("NO SIGNAL", "Check load cell", "wires")
+version = rreg(0x37)
+print("1) VersionReg:", hex(version), "(your module gave 0x82 before)")
+if version in (0x00, 0xFF):
+    print("   FAIL: the chip is not answering. Check SCK, MISO, CS, RST, 3.3V, GND.")
 else:
-    scale = difference / KNOWN_WEIGHT_G
-    print("=====================================")
-    print("SCALE =", round(scale, 2))
-    print("Put this in main.py:  SCALE =", round(scale, 2))
-    print("=====================================")
-    show("SCALE =", str(round(scale, 2)), "Put in main.py")
-    time.sleep(5)
+    print("   OK: the chip answers")
 
-    # ================= STEP 4: LIVE CHECK =================
-    print("Live check: weight shown should match what is on the scale")
-    while True:
-        try:
-            grams = abs(read_avg(5) - zero) / scale
-            print("Weight:", round(grams, 1), "g")
-            show("LIVE CHECK", "Weight:", str(round(grams, 1)) + " g")
-        except Exception as e:
-            print("Error:", e)
-            show("ERROR", str(e))
-        time.sleep_ms(300)
+# Step 2: write a value and read it back (tests the MOSI wire)
+wreg(0x2A, 0x8D)
+back = rreg(0x2A)
+print("2) Write 0x8D, read back:", hex(back))
+if back == 0x8D:
+    print("   OK: MOSI and MISO both work")
+else:
+    print("   FAIL: MOSI wire is probably wrong (the read worked but the write did not)")
+
+# Step 3: is the antenna switched on?
+wreg(0x14, rreg(0x14) | 0x03)
+tx = rreg(0x14)
+print("3) TxControl:", hex(tx), "(last two bits should be 1, e.g. 0x83)")
+if tx & 0x03 == 0x03:
+    print("   OK: antenna is on")
+else:
+    print("   FAIL: antenna won't switch on, check power (3.3V and GND)")
+
+# Step 4: does the RST wire really reset the chip?
+wreg(0x2A, 0x55)
+rst.value(0)
+sleep_ms(50)
+rst.value(1)
+sleep_ms(100)
+after = rreg(0x2A)
+print("4) After a RST pulse, register reads:", hex(after), "(should NOT be 0x55)")
+if after == 0x55:
+    print("   FAIL: RST wire is not connected to the right pin")
+else:
+    print("   OK: RST works")
+
+print("=== done ===")
